@@ -1,0 +1,346 @@
+/* SafePath 火災模擬
+   平時：淺色的建築平面圖。
+   起火：全場熄燈（body.alarm），只剩火光和每間房裡發亮的避難路線圖。 */
+
+:root{
+  --bg:#E4E9ED; --room:#F7F9FA; --room-hover:#FFFFFF; --wall:#1B2733;
+  --shell:#1B2733; --prop:#6B7C8C; --prop-fill:#E3E9ED; --aisle:#E9B93A; --led:#12A150; --ink:#1B2733; --dim:#566573; --panel:#F7F9FA; --line:#C7D0D8;
+  --sign:#00875A; --sign-ink:#FFFFFF; --route:#00875A;
+  --mini-bg:#DCE3E8; --mini-line:#8D9BA7; --mini-frame:#1B2733;
+  --smoke:#5F5B6B; --fire:#E2452A; --warn:#B26A00;
+  --ga:#1F6FE0; --gb:#7C3AED; --gc:#B8860B;
+  --amber:#C77700; --water:#1C8FD6; --rival:#7B8794; --zone:#C77700;
+  --display:"Barlow Condensed","Noto Sans TC",sans-serif;
+  --body:"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
+  --fade:900ms;
+}
+body.alarm{
+  --bg:#060F19; --room:#0C1A29; --room-hover:#12263A; --wall:#3C5A75;
+  --shell:#7FA6C9; --prop:#2E4A64; --prop-fill:#0A1826; --aisle:#3A3413; --led:#FF4A3A; --ink:#DDE9F3; --dim:#8AA0B3; --panel:#0A1724; --line:#1C3044;
+  --sign:#3DFFA0; --sign-ink:#03130C; --route:#3DFFA0;
+  --mini-bg:#03120C; --mini-line:#1E6E4D; --mini-frame:#3DFFA0;
+  --smoke:#9B97A8; --fire:#FF5A2E; --warn:#FFC24D;
+  --ga:#5FD0FF; --gb:#C9A0FF; --gc:#FFE066;
+  --amber:#FFB020; --water:#58C4FF; --rival:#9AA8B6; --zone:#FFB020;
+}
+
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--ink);
+  font-family:var(--body); font-size:15px; line-height:1.55;
+  transition:background-color var(--fade), color var(--fade);
+  display:flex; flex-direction:column;
+}
+h1,h2,p,ol,dl,dd{margin:0}
+ol{padding:0; list-style:none}
+
+button{
+  font:inherit; font-weight:500; color:var(--ink); background:transparent;
+  border:1.5px solid var(--line); border-radius:999px; padding:6px 16px;
+  cursor:pointer; transition:background-color .15s, border-color .15s, color var(--fade);
+}
+button:hover:not(:disabled){border-color:var(--ink)}
+button:disabled{opacity:.4; cursor:default}
+button.primary{background:var(--ink); color:var(--bg); border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--ga); outline-offset:2px}
+
+/* ---------- top bar ---------- */
+.bar{
+  display:flex; align-items:center; gap:24px; flex-wrap:wrap;
+  padding:14px 28px; border-bottom:1.5px solid var(--line);
+  transition:border-color var(--fade);
+}
+.brand{flex:1 1 260px; min-width:0}
+.brand h1{font-size:22px; font-weight:900; letter-spacing:.02em; line-height:1.2}
+.clock{
+  font-family:var(--display); font-weight:600; font-size:44px; line-height:1;
+  font-variant-numeric:tabular-nums; letter-spacing:.02em; color:var(--dim);
+  transition:color var(--fade);
+}
+body.alarm .clock{color:var(--fire)}
+.controls{display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+.speed{display:flex; border:1.5px solid var(--line); border-radius:999px; overflow:hidden; transition:border-color var(--fade)}
+.speed button{border:0; border-radius:0; padding:6px 13px; font-family:var(--display); font-size:17px; font-weight:600}
+.speed button[aria-pressed="true"]{background:var(--ink); color:var(--bg)}
+
+/* ---------- layout ---------- */
+.layout{
+  flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 372px;
+}
+.stage{
+  position:relative; min-width:0; padding:12px 16px 30px; display:flex;
+  background-image:radial-gradient(circle, var(--line) 1.2px, transparent 1.6px);
+  background-size:26px 26px;
+}
+#plan{width:100%; height:100%; max-height:calc(100vh - 110px); display:block}
+.mapno{
+  position:absolute; left:28px; bottom:8px; font-size:12.5px; color:var(--dim);
+  transition:color var(--fade);
+}
+.mapno em{font-style:normal; margin-left:14px}
+.mapno span{font-family:var(--display); font-size:15px; font-weight:600; letter-spacing:.06em}
+
+/* ---------- floor plan ---------- */
+.room-bg{fill:var(--room); transition:fill var(--fade); cursor:pointer}
+.room:hover .room-bg,.room:focus-visible .room-bg{fill:var(--room-hover)}
+.room:focus-visible{outline:none}
+.room:focus-visible .room-bg{stroke:var(--ga); stroke-width:6}
+.room.shown .room-bg{fill:var(--room-hover)}
+.room-smoke{fill:var(--smoke); pointer-events:none; transition:fill var(--fade)}
+.room-fire{pointer-events:none}
+.room-fire polygon{fill:url(#fire-grad); animation:flicker 1.3s ease-in-out infinite}
+.room:nth-child(3n) .room-fire polygon{animation-duration:1.7s}
+.room:nth-child(3n+1) .room-fire polygon{animation-duration:1.05s}
+@keyframes flicker{0%,100%{opacity:.82}35%{opacity:1}60%{opacity:.7}80%{opacity:.95}}
+.room-no{
+  font-family:var(--display); font-weight:600; font-size:16px; fill:var(--dim);
+  pointer-events:none; transition:fill var(--fade);
+}
+.room-no .nm{font-family:var(--body); font-weight:500; font-size:11.5px}
+.room-no.flam{fill:var(--warn)}
+
+/* 工廠設備：平時運轉，警報一響全部停機 */
+.props{pointer-events:none}
+.p{fill:none; stroke:var(--prop); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; transition:stroke var(--fade)}
+.p.f{fill:var(--prop-fill); transition:fill var(--fade), stroke var(--fade)}
+.belt{fill:none; stroke:var(--prop); stroke-width:8; stroke-dasharray:1.6 4.4; animation:belt .7s linear infinite; transition:stroke var(--fade)}
+@keyframes belt{to{stroke-dashoffset:-6}}
+.spin{transform-box:fill-box; transform-origin:center; animation:spin 2.4s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.led{fill:var(--led); animation:blink 1.8s steps(2) infinite}
+body.alarm .spin,body.alarm .belt{animation-play-state:paused}
+body.alarm .led{animation-duration:.6s}
+.room.burning .p{stroke:#5C1A08} .room.burning .p.f{fill:#2A0B04}
+
+/* 火星 */
+#l-sparks{pointer-events:none}
+.sparks{display:none}
+.sparks.on{display:block}
+.sparks circle{fill:#FFD27A; animation:spark 1.8s ease-out infinite}
+@keyframes spark{0%{transform:translate(0,10px); opacity:0}15%{opacity:1}100%{transform:translate(9px,-58px); opacity:0}}
+.exit-sign .ring{fill:none; stroke:var(--sign); stroke-width:3; opacity:0}
+body.alarm .exit-sign .ring{animation:ring 1.5s ease-out infinite; transform-box:fill-box; transform-origin:center}
+.room-no.burning{fill:#3A0D05}
+/* 起火後：地板上出現往出口流動的逃生動線 */
+.flow{fill:none; stroke:var(--route); stroke-width:5; stroke-linecap:round; stroke-linejoin:round; stroke-dasharray:12 9; animation:flow .9s linear infinite; pointer-events:none; filter:drop-shadow(0 0 6px rgba(61,255,160,.7))}
+@keyframes flow{to{stroke-dashoffset:-21}}
+.trap-x{fill:none; stroke:var(--fire); stroke-width:6; stroke-linecap:round; pointer-events:none; display:none; animation:blink 1s steps(2) infinite}
+.trap-x.on{display:block}
+
+/* 每個空間牆上的避難路線圖：平時是暗的，有事故時亮起來 */
+.wall-sign{pointer-events:none}
+.ws-frame{fill:var(--prop-fill); stroke:var(--prop); stroke-width:1.5; transition:fill var(--fade), stroke var(--fade)}
+.ws-plan{fill:none; stroke:var(--prop); stroke-width:1.3; transition:stroke var(--fade)}
+body.alarm .wall-sign{filter:drop-shadow(0 0 7px rgba(61,255,160,.9))}
+body.alarm .ws-frame{fill:#06281A; stroke:var(--sign)}
+body.alarm .ws-plan{stroke:var(--sign)}
+.wall{fill:none; stroke:var(--wall); stroke-width:4.5; stroke-linecap:round; transition:stroke var(--fade)}
+.shell{fill:none; stroke:var(--shell); stroke-width:11; stroke-linecap:round; transition:stroke var(--fade)}
+body.alarm .shell{animation:siren 1.7s ease-in-out infinite}
+@keyframes siren{0%,100%{filter:drop-shadow(0 0 8px rgba(90,150,210,.5))}50%{filter:drop-shadow(0 0 15px rgba(255,74,58,.85))}}
+#l-glow{pointer-events:none; mix-blend-mode:screen}
+#l-glow polygon{fill:#FF6A1F}
+.hover-route{fill:none; stroke:var(--route); stroke-width:9; stroke-linecap:round; stroke-linejoin:round; opacity:.9; pointer-events:none; filter:drop-shadow(0 0 8px rgba(61,255,160,.8))}
+
+/* 換地圖時：房間由上往下浮現，外牆一筆畫出來 */
+.intro .room{animation:room-in .5s cubic-bezier(.2,.7,.2,1) backwards; transform-box:fill-box; transform-origin:center}
+@keyframes room-in{from{opacity:0; transform:scale(.72)}}
+.intro .shell{stroke-dasharray:420 420; animation:draw 1.1s ease-out backwards}
+@keyframes draw{from{stroke-dashoffset:420; opacity:0}}
+.intro .room-no,.intro .wall-sign,.intro .wall,.intro .exit-sign,.intro .person{animation:fade-in .5s .55s ease-out backwards}
+@keyframes fade-in{from{opacity:0}}
+
+.exit-sign rect{fill:var(--sign); transition:fill var(--fade)}
+.exit-sign text{
+  fill:var(--sign-ink); font-family:var(--body); font-weight:700; font-size:19px;
+  text-anchor:middle; dominant-baseline:central; transition:fill var(--fade);
+}
+body.alarm .exit-sign rect{filter:drop-shadow(0 0 10px rgba(61,255,160,.7))}
+
+/* 每間房牆上的小地圖 */
+.mini{pointer-events:none}
+.mini-frame{fill:var(--mini-bg); stroke:var(--mini-frame); stroke-width:1.2; opacity:.55; transition:fill var(--fade), stroke var(--fade), opacity var(--fade)}
+body.alarm .mini-frame{opacity:1}
+body.alarm .mini{filter:drop-shadow(0 0 5px rgba(61,255,160,.45))}
+.mini-wall{fill:none; stroke:var(--mini-line); stroke-width:10; transition:stroke var(--fade)}
+.mini-shell{fill:none; stroke:var(--mini-line); stroke-width:30; stroke-linecap:round; transition:stroke var(--fade)}
+.mini-exit{fill:var(--sign); transition:fill var(--fade)}
+.mini-route{fill:none; stroke:var(--route); stroke-width:40; stroke-linecap:round; stroke-linejoin:round}
+.mini-here{fill:var(--ink); transition:fill var(--fade)}
+body.alarm .mini-here{fill:#FFFFFF}
+.mini-x{stroke:var(--fire); stroke-width:44; stroke-linecap:round; display:none}
+.mini.trapped .mini-x{display:block; animation:blink 1s steps(2) infinite}
+.mini.trapped .mini-frame{stroke:var(--fire)}
+@keyframes blink{50%{opacity:.25}}
+.mf-fire{fill:var(--fire)}
+.mf-block{fill:var(--smoke); opacity:.75}
+.mf-warn{fill:var(--warn); opacity:.4}
+
+/* 三組人的路線與位置 */
+.g-route{fill:none; stroke-width:6; stroke-linecap:round; stroke-linejoin:round; stroke-dasharray:2 15; animation:march 1s linear infinite; pointer-events:none}
+@keyframes march{to{stroke-dashoffset:-17}}
+.person{pointer-events:none}
+.person circle{stroke:var(--room); stroke-width:3.5; transition:stroke var(--fade)}
+.person text{
+  font-family:var(--display); font-weight:700; font-size:21px; fill:#FFFFFF;
+  text-anchor:middle; dominant-baseline:central;
+}
+body.alarm .person text{fill:#05101A}
+.person.trapped circle{stroke:var(--fire); animation:blink 1s steps(2) infinite}
+.c-a{--g:var(--ga)} .c-b{--g:var(--gb)} .c-c{--g:var(--gc)}
+.person circle{fill:var(--g)} .g-route{stroke:var(--g)}
+
+/* ---------- side panel ---------- */
+.side{
+  border-left:1.5px solid var(--line); background:var(--panel);
+  padding:20px; display:flex; flex-direction:column; gap:22px; overflow:auto;
+  max-height:calc(100vh - 78px);
+  transition:background-color var(--fade), border-color var(--fade);
+}
+.side > *{flex-shrink:0}
+.side h2{font-size:13px; font-weight:700; color:var(--dim); margin-bottom:8px; transition:color var(--fade)}
+
+.sign{
+  border:2px solid var(--sign); border-radius:6px; overflow:hidden; background:var(--mini-bg);
+  transition:border-color var(--fade), background-color var(--fade), box-shadow var(--fade);
+}
+body.alarm .sign{box-shadow:0 0 28px rgba(61,255,160,.22)}
+.sign-head{
+  display:flex; justify-content:space-between; align-items:baseline;
+  background:var(--sign); color:var(--sign-ink); padding:7px 14px;
+  transition:background-color var(--fade), color var(--fade);
+}
+.sign-title{font-weight:900; font-size:18px; letter-spacing:.14em}
+.sign-room{font-family:var(--display); font-weight:600; font-size:19px}
+#bigmap{display:block; width:100%; height:auto}
+#bigmap .mini-wall{stroke-width:7}
+#bigmap .mini-shell{stroke-width:18}
+.big-route{fill:none; stroke:var(--route); stroke-width:17; stroke-linecap:round; stroke-linejoin:round}
+.here-dot{fill:var(--ink); transition:fill var(--fade)}
+body.alarm .here-dot{fill:#FFFFFF}
+.here-ring{fill:none; stroke:var(--ink); stroke-width:5; opacity:.5; animation:ring 1.6s ease-out infinite; transform-box:fill-box; transform-origin:center; transition:stroke var(--fade)}
+body.alarm .here-ring{stroke:#FFFFFF}
+@keyframes ring{from{transform:scale(.45); opacity:.8}to{transform:scale(1.15); opacity:0}}
+.sign.trapped{border-color:var(--fire)}
+.sign.trapped .sign-head{background:var(--fire); color:#FFFFFF}
+.sign-text{padding:10px 14px 12px; font-weight:500; min-height:4.6em}
+.readout{display:grid; grid-template-columns:repeat(3,1fr); border-top:1.5px solid var(--line); transition:border-color var(--fade)}
+.readout div{padding:8px 14px}
+.readout div+div{border-left:1.5px solid var(--line); transition:border-color var(--fade)}
+.readout dt{font-size:12px; color:var(--dim); transition:color var(--fade)}
+.readout dd{font-family:var(--display); font-weight:600; font-size:24px; line-height:1.15; font-variant-numeric:tabular-nums}
+.readout dd.warn{color:var(--warn)} .readout dd.bad{color:var(--fire)}
+
+.group{
+  display:grid; grid-template-columns:34px 1fr; gap:2px 12px; align-items:center;
+  width:100%; text-align:left; border:0; border-radius:6px; padding:8px 10px;
+  border-left:4px solid transparent;
+}
+.group:hover:not(:disabled){background:var(--mini-bg)}
+.group[aria-pressed="true"]{background:var(--mini-bg); border-left-color:var(--g)}
+.group .dot{
+  grid-row:span 2; width:34px; height:34px; border-radius:50%; background:var(--g);
+  color:#FFFFFF; font-family:var(--display); font-weight:700; font-size:20px;
+  display:grid; place-items:center;
+}
+body.alarm .group .dot{color:#05101A}
+.group .g-name{font-weight:700}
+.group .g-state{font-size:13.5px; color:var(--dim); transition:color var(--fade)}
+.group.trapped .g-state{color:var(--fire); font-weight:700}
+.group.safe .g-state{color:var(--sign); font-weight:700}
+
+.log ol{display:flex; flex-direction:column; gap:5px; font-size:13.5px}
+.log li{display:grid; grid-template-columns:48px 1fr; gap:8px}
+.log li.empty{display:block; color:var(--dim)}
+.log time{font-family:var(--display); font-size:16px; font-weight:600; color:var(--dim); font-variant-numeric:tabular-nums}
+.log li.fire span{color:var(--fire)} .log li.safe span{color:var(--sign)}
+
+/* ---------- 對照組、灑水、預測 ---------- */
+.pick{display:flex; align-items:center; gap:6px; font-size:13px; font-weight:700; color:var(--dim); transition:color var(--fade)}
+.pick select{
+  font:inherit; font-weight:500; font-size:14px; color:var(--ink); background:var(--panel);
+  border:1.5px solid var(--line); border-radius:999px; padding:5px 10px; cursor:pointer;
+  transition:background-color var(--fade), color var(--fade), border-color var(--fade);
+}
+.pick.supply input{width:92px; accent-color:var(--water)}
+.pick output{font-family:var(--display); font-size:17px; font-weight:600; color:var(--ink); min-width:2.6em}
+
+.legend{
+  position:absolute; right:28px; bottom:8px; display:flex; gap:16px; font-size:12.5px; color:var(--dim);
+  transition:color var(--fade);
+}
+.legend.no-rival .lg-rival{display:none}
+.lg-ours{color:var(--route)} .lg-rival{color:var(--rival)}
+.lg-zone::before,.lg-water::before{content:""; display:inline-block; width:12px; height:12px; margin-right:5px; vertical-align:-1px; border-radius:2px}
+.lg-zone::before{background:repeating-linear-gradient(45deg,var(--zone) 0 3px,transparent 3px 6px)}
+.lg-water::before{background:var(--water); opacity:.7}
+
+.zone{fill:url(#hatch); opacity:0; pointer-events:none; transition:opacity .4s}
+.zone.on{opacity:.5; animation:zone 1.6s ease-in-out infinite}
+@keyframes zone{50%{opacity:.28}}
+.hatch-bg{fill:transparent} .hatch-fg{fill:var(--zone)}
+
+.mist{fill:var(--water); opacity:0; pointer-events:none; transition:opacity .5s}
+.mist.on{opacity:var(--mist,.4); animation:mist 2.2s ease-in-out infinite}
+@keyframes mist{50%{opacity:calc(var(--mist,.4) * .55)}}
+.spr path{fill:none; stroke:var(--water); stroke-width:2; transition:fill .3s}
+.spr.on path{fill:var(--water); animation:drip 1s ease-in-out infinite}
+@keyframes drip{50%{transform:translateY(3px)}}
+
+.eta{font-family:var(--display); font-weight:700; font-size:15px; fill:var(--warn); text-anchor:end; pointer-events:none}
+.eta.soon{fill:var(--fire)}
+
+.flow.amber{stroke:var(--amber); filter:drop-shadow(0 0 6px rgba(255,176,32,.7))}
+.flow-rival{fill:none; stroke:var(--rival); stroke-width:3; stroke-linecap:round; stroke-dasharray:3 8; opacity:.75; pointer-events:none}
+.big-route.amber,.hover-route.amber{stroke:var(--amber)}
+.sign.amber{border-color:var(--amber)}
+.sign.amber .sign-head{background:var(--amber); color:#1A1000}
+
+.g-route.rival{stroke:var(--rival); stroke-width:4; stroke-dasharray:1 11; opacity:.8}
+.person.rival circle{fill:var(--panel); stroke:var(--rival); stroke-width:3}
+.person.rival text{fill:var(--rival); font-size:17px}
+body.alarm .person.rival text{fill:var(--rival)}
+.person.down circle{fill:#5A5F66; stroke:var(--fire)}
+.person.down{opacity:.6}
+
+.group .g-rival{grid-column:2; font-size:12.5px; color:var(--rival)}
+.group.r-safe .g-rival{color:var(--sign)}
+.group.r-trapped .g-rival,.group.r-down .g-rival{color:var(--fire)}
+.group.down .g-state{color:var(--fire); font-weight:700}
+.side h2 .vs{font-weight:500; margin-left:8px}
+
+.readout dd{font-size:22px}
+.costs{border-top:1.5px solid var(--line); padding:8px 14px 10px; transition:border-color var(--fade)}
+.costs h3{font-size:12px; font-weight:700; color:var(--dim); margin:0 0 4px}
+.costs dl{display:grid; grid-template-columns:1fr 1fr; gap:2px 16px; margin:0}
+.costs dl div{display:flex; justify-content:space-between}
+.costs dt{font-size:13px; color:var(--dim)}
+.costs dd{margin:0; font-family:var(--display); font-weight:600; font-size:17px; font-variant-numeric:tabular-nums}
+.costs dd.warn{color:var(--warn)}
+.costs .total{grid-column:1 / -1; border-top:1px solid var(--line); margin-top:3px; padding-top:3px}
+
+.tally,.results table{width:100%; border-collapse:collapse; margin-top:10px; font-size:13.5px}
+.tally th,.tally td,.results th,.results td{padding:4px 6px; text-align:right; border-bottom:1px solid var(--line); transition:border-color var(--fade)}
+.tally th:first-child,.results td:first-child,.results th:first-child{text-align:left}
+.tally thead th{font-size:12px; color:var(--dim)}
+.tally td{font-family:var(--display); font-size:17px; font-weight:600}
+.results td{font-variant-numeric:tabular-nums}
+.results tr.ours td{color:var(--route); font-weight:700}
+.results .note{font-size:12.5px; color:var(--dim); margin-top:6px}
+
+.log li.water span{color:var(--water)}
+.log li.rival span{color:var(--rival)}
+
+@media (max-width:960px){
+  .layout{grid-template-columns:1fr}
+  .side{border-left:0; border-top:1.5px solid var(--line); max-height:none}
+  #plan{max-height:none}
+  .clock{font-size:34px}
+  .bar{padding:12px 16px; gap:12px}
+}
+@media (prefers-reduced-motion:reduce){
+  :root{--fade:0ms}
+  .zone.on,.mist.on,.spr.on path,
+  .flow,.trap-x,.intro .room-no,.spin,.belt,.led,.sparks circle,body.alarm .shell,body.alarm .exit-sign .ring,.intro .room,.intro .shell,.intro .room-no,.intro .wall,.intro .exit-sign,.intro .person,.room-fire polygon,.g-route,.here-ring,.mini.trapped .mini-x,.person.trapped circle{animation:none}
+}

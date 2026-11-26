@@ -53,6 +53,26 @@ If PowerShell blocks virtual-environment activation, run the commands using `.ve
 .\.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --reload
 ```
 
+## Fire Simulator and Algorithm Comparison
+
+`frontend/simulator.html` (served at <http://127.0.0.1:8000/static/simulator.html>) generates a random factory floor. Click a room to start a fire. Coloured groups follow SafePath's routes. Grey groups follow a chosen baseline under the same fire, starting from the same rooms with the same reaction times:
+
+- **Static exit signs**: fixed shortest routes, the code-minimum installation.
+- **Alarm-linked dynamic signs**: rooms past a threshold are blocked and the shortest path is recomputed, as commercial dynamic signage and threshold-based Dijkstra systems do.
+- **Oracle routing**: SafePath's cost model with perfect knowledge of when each room becomes untenable. It is an upper bound.
+
+Sprinklers are a separate choice: heat-activated heads, SafePath's optimiser (exhaustive search over zone combinations under a total water supply), or none.
+
+The engine is `frontend/sim-engine.js`. It has no DOM dependency, and routing and sprinkler algorithms only read the sensor layer, never the simulated fire itself. To run the batch comparison over random maps and ignition points:
+
+```bash
+node tools/evaluate_sim.js --runs 300 --out frontend/sim-results.json --curve 1
+node tools/evaluate_sim.js --runs 200 --spread 0.5 --slow 1.5   # sensitivity: slower fire, weaker water effect
+node --test tests/sim/*.test.js
+```
+
+Results come from our own fire model, and its parameters (spread delays, water effect, reaction times, dose proxy) are assumptions listed in `P` at the top of the engine.
+
 ## Connect Physical Hardware
 
 1. Flash the sensor-node and gateway firmware to their respective ESP32 boards. Make sure the nodes and gateway use the same ESP-NOW channel.

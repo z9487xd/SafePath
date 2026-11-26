@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SafePath 火災模擬</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="simulator.css?v=16">
+</head>
+<body>
+
+<header class="bar">
+  <div class="brand">
+    <h1>SafePath 火災模擬</h1>
+  </div>
+  <div class="clock" aria-live="off"><span id="clock">00:00</span></div>
+  <div class="controls">
+    <label class="pick">對照組
+      <select id="sel-rival">
+        <option value="threshold" selected>火警連動動態標示</option>
+        <option value="static">靜態出口標示</option>
+        <option value="oracle">全知路由（上限）</option>
+        <option value="">不對照</option>
+      </select>
+    </label>
+    <label class="pick">灑水
+      <select id="sel-spr">
+        <option value="optimize" selected>SafePath 最佳化</option>
+        <option value="heat">感溫式</option>
+        <option value="none">不灑水</option>
+      </select>
+    </label>
+    <label class="pick supply">供水 <output id="supply-out">2 區</output>
+      <input id="in-supply" type="range" min="1" max="6" step="1" value="2">
+    </label>
+    <button id="btn-play" type="button" disabled>暫停</button>
+    <div class="speed" role="group" aria-label="播放速度">
+      <button type="button" data-speed="1" aria-pressed="false">1×</button>
+      <button type="button" data-speed="2" aria-pressed="true">2×</button>
+      <button type="button" data-speed="4" aria-pressed="false">4×</button>
+    </div>
+    <button id="btn-reset" type="button">撲滅所有火</button>
+    <button id="btn-new" type="button" class="primary">換一張地圖</button>
+  </div>
+</header>
+<main class="layout">
+  <section class="stage" aria-label="樓層平面圖">
+    <svg id="plan" viewBox="-90 -66 1380 892" role="group" aria-label="樓層平面圖，點房間可以點火">
+      <defs>
+        <radialGradient id="fire-grad" cx="50%" cy="62%" r="70%">
+          <stop offset="0" stop-color="#FFE08A"/>
+          <stop offset=".38" stop-color="#FF8A2B"/>
+          <stop offset="1" stop-color="#D4271B"/>
+        </radialGradient>
+        <pattern id="hatch" width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <rect width="16" height="16" class="hatch-bg"/>
+          <rect width="7" height="16" class="hatch-fg"/>
+        </pattern>
+        <filter id="glow-blur" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="26"/></filter>
+        <g id="mini-base">
+          <path id="mini-walls" class="mini-wall" d=""/>
+          <path id="mini-shell" class="mini-shell" d=""/>
+          <g id="mini-exits"></g>
+        </g>
+        <g id="mini-fire"></g>
+      </defs>
+      <g id="l-rooms"></g>
+      <g id="l-zone"></g>
+      <g id="l-water"></g>
+      <g id="l-glow" filter="url(#glow-blur)"></g>
+      <path id="flow-rival" class="flow-rival" d=""/>
+      <path id="flow" class="flow" d=""/>
+      <path id="flow-amber" class="flow amber" d=""/>
+      <path id="walls" class="wall" d=""/>
+      <path id="shell" class="shell" d=""/>
+      <g id="l-sparks"></g>
+      <g id="l-exits"></g>
+      <g id="l-minis"></g>
+      <g id="l-routes"><path id="hover-route" class="hover-route" d=""/></g>
+      <g id="l-people"></g>
+    </svg>
+    <p class="mapno">地圖編號 <span id="seed"></span><em id="roomcount"></em></p>
+    <p class="legend" id="legend">
+      <span class="lg-ours">● SafePath 的人與路線</span>
+      <span class="lg-rival">◌ <b id="legend-rival">對照組</b>的人與路線</span>
+      <span class="lg-zone">禁入區</span>
+      <span class="lg-water">灑水區</span>
+    </p>
+  </section>
+  <aside class="side">
+    <section class="sign" aria-live="polite">
+      <header class="sign-head">
+        <span class="sign-title">避難路線圖</span>
+        <span class="sign-room" id="sign-room"></span>
+      </header>
+      <svg id="bigmap" viewBox="-40 -40 1280 840" aria-hidden="true">
+        <use href="#mini-fire"/>
+        <use href="#mini-base"/>
+        <path id="big-route" class="big-route" d=""/>
+        <g id="big-here"><circle class="here-ring" r="44"/><circle class="here-dot" r="20"/></g>
+      </svg>
+      <p class="sign-text" id="sign-text"></p>
+      <dl class="readout">
+        <div><dt>煙霧</dt><dd id="r-smoke">0</dd></div>
+        <div><dt>溫度</dt><dd id="r-temp">25°C</dd></div>
+        <div><dt>預計受火</dt><dd id="r-eta">—</dd></div>
+      </dl>
+      <div class="costs" id="costs" hidden>
+        <h3>這條路線的成本（秒）</h3>
+        <dl id="cost-list"></dl>
+      </div>
+    </section>
+    <section class="groups" aria-label="三組人員">
+      <h2>人員 <span class="vs" id="vs-head"></span></h2>
+      <div id="groups"></div>
+      <table class="tally" id="tally" hidden>
+        <thead><tr><th></th><th>SafePath</th><th id="tally-rival">對照組</th></tr></thead>
+        <tbody id="tally-body"></tbody>
+      </table>
+    </section>
+    <section class="log">
+      <h2>事件</h2>
+      <ol id="log"><li class="empty">還沒有事件。點一間房間開始。</li></ol>
+    </section>
+    <section class="results" id="results" hidden>
+      <h2>批次評估</h2>
+      <p class="note" id="results-note"></p>
+      <table id="results-table"><thead><tr><th>方法</th><th>逃出</th><th>倒下</th><th>平均暴露</th></tr></thead><tbody></tbody></table>
+      <p class="note">在我們自己的火災模型下得到的結果。每個情境是一張隨機地圖和一個隨機起火點，所有方法用同一場火。</p>
+    </section>
+  </aside>
+</main>
+<script src="sim-engine.js?v=16"></script>
+<script src="simulator.js?v=16"></script>
+</body>
+</html>

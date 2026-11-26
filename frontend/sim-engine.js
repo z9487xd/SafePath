@@ -56,7 +56,8 @@ const P = {
   // 灑水：有效時讓火延燒進這間房的時間變成 SPR_SLOW 倍。水不夠時效果按
   // (分到的水量 / 需要的水量)² 遞減，太分散就幾乎沒用。
   SPR_SLOW: 3, SPR_HEAD_TEMP: 68, SPR_HOLD: 10, SPR_PERIOD: 2,
-  W_BLAST: 30,           // 灑水評分裡，噴漆室爆炸每晚一秒值多少（一般房間是 1）
+  W_BLAST: 30,
+  ESCAPE_CAP: 60,        // 以逃生為目標時，每間房的可用逃生時間最多算到 60 秒           // 灑水評分裡，噴漆室爆炸每晚一秒值多少（一般房間是 1）
   // 感測
   SENSOR_PERIOD: 1, SMOKE_NOISE: 40, TEMP_NOISE: 0.6, HISTORY: 6,
   // 暴露量：累積到 1 代表失能。煙是代理指標：在封鎖門檻的濃度待 EXPO_SMOKE_MIN
@@ -96,6 +97,9 @@ const TYPES = [
   { name: '走道',     wall: [],                    corner: [],                               flam: 1.3,  size: '',   w: 0 },
 ];
 const SPRAY = TYPES.findIndex(t => t.blast);
+// 每種用途的預期人數（相對值，假設）。走道只是路過，不算常駐。
+const OCC = { '組裝區': 3, '加工區': 3, '倉庫': 1, '出貨區': 2, '化學品倉': 1, '鍋爐室': 1, '配電室': 1, '辦公室': 3, '噴漆室': 2, '走道': 0 };
+const occOf = (map, v) => OCC[TYPES[map.rooms[v].type].name] || 0;
 
 // 由 (a, b, c) 決定的 0–1 亂數。火的隨機性全用它，同一個情境不管跑幾次、
 // 從哪裡複製出來接著跑，結果都一樣。
@@ -399,12 +403,13 @@ function derive(map) {
   const junctions = rooms.filter(r => r.corr).sort((a, b) => adj[b.id].length - adj[a.id].length || a.id - b.id);
   for (const r of junctions) { if (zones.length >= 6) break; zones.push(r.id); }
   zones.length = Math.min(zones.length, 6);
+  const zonePriority = zones.slice();          // 規則的優先順序：危險房間，再來是連接最多的走道
   zones.sort((a, b) => a - b);
 
   const blastNear = rooms.map(r => !TYPES[r.type].blast ? [] :
     rooms.filter(o => Math.hypot(o.cx - r.cx, o.cy - r.cy) <= P.BLAST_R).map(o => o.id));
   const weight = rooms.map(r => TYPES[r.type].blast ? 6 : r.corr ? 2 : 1);
-  map.derived = { zones, blastNear, weight };
+  map.derived = { zones, zonePriority, blastNear, weight };
 }
 
 // ---------- 共用的小工具 ----------
@@ -421,7 +426,7 @@ function doseRate(smoke, temp) {
 // 灑水的有效程度。open 是開著的區，supply 是總供水量（可滿足幾區）。
 function waterEff(open, zones, supply) {
   let k = 0;
-  for (const z of zones) if (open[z]) k++;
+  for (let v = 0; v < open.length; v++) if (open[v]) k++;
   if (!k) return 0;
   const share = Math.min(1, supply / k);
   return share * share;
@@ -467,6 +472,10 @@ class World {
     this.map = map;
     this.s = {
       t: 0, fireSeed: opt.fireSeed >>> 0 || 1, spr: opt.spr || 'heat', supply: opt.supply ?? 2,
+      zones: opt.zones ? [...opt.zones] : [...map.derived.zones],
+      // passAt：人不肯或不能走進去的時間（人的門檻，比系統門檻寬）
+      // cueAt：房間裡的人看得到煙火、會立刻動身的時間；killAt：爆炸波及的時間
+      passAt: new Float64Array(n).fill(INF), cueAt: new Float64Array(n).fill(INF), killAt: new Float64Array(n).fill(INF),
       alarm: false,
       burn: new Float32Array(n), smoke: new Float32Array(n), temp: new Float32Array(n).fill(25),
       prog: new Float32Array(n), ignAt: new Float64Array(n).fill(INF),
@@ -502,7 +511,7 @@ class World {
   }
 
   step(dt) {
-    const s = this.s, map = this.map, n = map.n, { zones, blastNear } = map.derived;
+    const s = this.s, map = this.map, n = map.n, { blastNear } = map.derived, zones = s.zones;
     s.t += dt;
     const e0 = waterEff(s.open, zones, s.supply);
     const eff = v => s.open[v] ? e0 : 0;
@@ -552,6 +561,7 @@ class World {
       s.blasts.push({ t: s.t, room: v });
       for (const o of blastNear[v]) {
         s.blasted[o] = 1;
+        if (s.killAt[o] === INF) s.killAt[o] = s.t;
         this.ignite(o, 'blast');
         burn[o] = Math.max(burn[o], 0.5);
         smoke[o] = 4095;
@@ -561,6 +571,9 @@ class World {
     for (let v = 0; v < n; v++) {
       if (s.untenAt[v] === INF && (smoke[v] >= P.SMOKE_BLOCK || temp[v] >= P.TEMP_BLOCK || burn[v] > 0.12 || s.blasted[v]))
         s.untenAt[v] = s.t;
+      if (s.passAt[v] === INF && (burn[v] > 0.12 || s.blasted[v] || smoke[v] >= P.REFUSE_SMOKE || temp[v] >= P.REFUSE_TEMP))
+        s.passAt[v] = s.t;
+      if (s.cueAt[v] === INF && (burn[v] > 0 || smoke[v] >= P.SMOKE_CLEAN)) s.cueAt[v] = s.t;
     }
 
     // 感溫式噴頭：自己的房間夠熱就破裂，開了不關
@@ -570,7 +583,7 @@ class World {
 
     if (s.t >= s.nextSense - 1e-9) {
       this.sense();
-      if (s.spr === 'optimize' && s.tick % P.SPR_PERIOD === 0) optimizeSprinklers(this);
+      if ((s.spr === 'optimize' || s.spr === 'escape') && s.tick % P.SPR_PERIOD === 0) optimizeSprinklers(this);
     }
   }
 
@@ -601,19 +614,58 @@ class World {
 }
 
 // 從現在起往後模擬，記下每間房實際變得不能通行的時間。全知對照組用它。
-function forecast(world, horizon = P.T_MAX) {
+function forecast(world, horizon = P.T_MAX, full = false) {
   const w = world.clone(), end = w.s.t + horizon;
   while (w.s.t < end) w.step(P.STEP);
-  return w.s.untenAt;
+  return full ? w.s : w.s.untenAt;
+}
+
+// ---------- 可用逃生時間 ----------
+// Lin[v]：最晚什麼時候「走進」v，還能一路在每一站變得無法通過之前走到出口。
+//   Lin(出口) = ∞，Lin(v) = min( passAt[v], max_w Lin(w) − τ(v,w) )
+// 這是 Hadzic 等人（2011）「走廊失效時間 = min(起點失效, 終點失效 − 走這段的時間)」
+// 推廣到整條路徑。Lin 沿路徑嚴格遞減，所以由大到小處理即正確（同 Dijkstra）。
+// L0[u]：待在 u 的人最晚什麼時候「離開」還來得及。自己的房間不必趕在它無法通過之前
+// 離開（人本來就在裡面，會撐著走出去），但被爆炸波及就來不及（killAt）。
+function escapeTimes(map, passAt, killAt = null) {
+  const n = map.n, M = map.nodes.length, tau = e => e.base / P.WALK;
+  const Lin = new Float64Array(M).fill(-INF), done = new Uint8Array(M);
+  for (let v = n; v < M; v++) Lin[v] = INF;
+  for (;;) {
+    let v = -1, best = -INF;
+    for (let i = 0; i < M; i++) if (!done[i] && Lin[i] > best) { best = Lin[i]; v = i; }
+    if (v < 0) break;
+    done[v] = 1;
+    for (const e of map.adj[v]) {
+      const u = e.v;
+      if (u >= n || done[u]) continue;
+      const c = Math.min(passAt[u], Lin[v] - tau(e));
+      if (c > Lin[u]) Lin[u] = c;
+    }
+  }
+  const L0 = new Float64Array(n).fill(-INF);
+  for (let u = 0; u < n; u++) {
+    for (const e of map.adj[u]) L0[u] = Math.max(L0[u], Lin[e.v] - tau(e));
+    if (killAt) L0[u] = Math.min(L0[u], killAt[u]);
+  }
+  return { Lin, L0 };
+}
+
+// 房間 u 的人能不能逃：出發時間 = min(反應時間, 看到煙火的時間)，要 ≤ L0[u]。
+// 反應時間服從 PRE_MIN 到 PRE_MIN + PRE_SPAN 的均勻分布時，逃出機率可直接算出。
+function escapeProb(L0u, cueAtU) {
+  if (cueAtU <= L0u) return 1;
+  return Math.min(1, Math.max(0, (L0u - P.PRE_MIN) / P.PRE_SPAN));
 }
 
 // ---------- 預測：只用感測層 ----------
 // 回傳每間房「距離現在幾秒會變得不能通行」，以及哪些房間在噴漆室的禁入區內。
-function predict(map, view, now, open, supply) {
+function predict(map, view, now, open, supply, human = false) {
   const n = map.n, { zones, blastNear } = map.derived;
-  const T = new Float64Array(n).fill(INF), zone = new Uint8Array(n), blastT = [];
+  const T = new Float64Array(n).fill(INF), zone = new Uint8Array(n), blastT = [], blastAt = new Float64Array(n).fill(INF);
+  const SB = human ? P.REFUSE_SMOKE : P.SMOKE_BLOCK, TB = human ? P.REFUSE_TEMP : P.TEMP_BLOCK;
   // 1. 現在就超過門檻
-  for (let v = 0; v < n; v++) if (view.smoke[v] >= P.SMOKE_BLOCK || view.temp[v] >= P.TEMP_BLOCK || view.blasted[v]) T[v] = 0;
+  for (let v = 0; v < n; v++) if (view.smoke[v] >= SB || view.temp[v] >= TB || view.blasted[v]) T[v] = 0;
   // 2. 本地趨勢：照最近幾秒的上升斜率外推
   const hist = view.hist;
   if (hist.length >= 3) {
@@ -621,8 +673,8 @@ function predict(map, view, now, open, supply) {
     for (let v = 0; v < n; v++) {
       if (T[v] === 0) continue;
       const ss = (b.smoke[v] - a.smoke[v]) / span, ts = (b.temp[v] - a.temp[v]) / span;
-      if (ss > 20) T[v] = Math.min(T[v], (P.SMOKE_BLOCK - view.smoke[v]) / ss);
-      if (ts > 0.5) T[v] = Math.min(T[v], (P.TEMP_BLOCK - view.temp[v]) / ts);
+      if (ss > 20) T[v] = Math.min(T[v], (SB - view.smoke[v]) / ss);
+      if (ts > 0.5) T[v] = Math.min(T[v], (TB - view.temp[v]) / ts);
     }
   }
   // 3. 蔓延：從判定起火的房間沿門往外推，每道門用平均延燒時間
@@ -650,10 +702,11 @@ function predict(map, view, now, open, supply) {
     blastT.push(tb);
     for (const v of blastNear[e]) {
       T[v] = Math.min(T[v], tb);
+      blastAt[v] = Math.min(blastAt[v], tb);
       if (tb < P.ZONE_LEAD) zone[v] = 1;
     }
   }
-  return { T, zone, ign, blastT };
+  return { T, zone, ign, blastT, blastAt };
 }
 
 // ---------- 灑水最佳化 ----------
@@ -666,16 +719,36 @@ function sprinklerScore(map, view, now, open, supply) {
   for (const tb of blastT) J += P.W_BLAST * Math.min(tb, P.HORIZON);
   return J;
 }
+// 以逃生為目標：預測每間有人的房間還有幾秒可以走（可用逃生時間），水灑在最能
+// 延長「最危險的人」的地方。每間房的值上限 60 秒：已經夠安全的房間不再搶水。
+function escapeScore(map, view, now, open, supply) {
+  const { T, blastAt } = predict(map, view, now, open, supply, true), n = map.n;
+  const passAt = new Float64Array(n), killAt = new Float64Array(n);
+  for (let v = 0; v < n; v++) { passAt[v] = now + T[v]; killAt[v] = now + blastAt[v]; }
+  const { L0 } = escapeTimes(map, passAt, killAt);
+  let J = 0;
+  for (let u = 0; u < n; u++) J += occOf(map, u) * Math.min(P.ESCAPE_CAP, Math.max(0, L0[u] - now));
+  return J;
+}
 function optimizeSprinklers(world) {
-  const s = world.s, map = world.map, { zones } = map.derived, view = s.view;
+  const s = world.s, map = world.map, zones = s.zones, view = s.view;
+  const score = s.spr === 'escape' ? escapeScore : sprinklerScore;
   let any = false;
   for (let v = 0; v < map.n; v++) if (view.seenFire[v] < INF || view.smoke[v] >= P.SMOKE_BLOCK) any = true;
   if (!any || !zones.length) return;
   const open = Uint8Array.from(s.open);
-  const curJ = sprinklerScore(map, view, s.t, open, s.supply);
+  const curJ = score(map, view, s.t, open, s.supply);
   let bestJ = -INF, bestMask = -1;
   const trial = new Uint8Array(map.n);
+  // 開太多區只會讓水更分散，所以只考慮「最多開 供水量 + 1 區」的組合
+  // （仍在保持期內、必須開著的區另計）。灑水區多時這讓窮舉保持在幾百種以內。
+  let locked = 0;
+  zones.forEach(z => { if (s.open[z] && s.t - s.sprAt[z] < P.SPR_HOLD) locked++; });
+  const maxOpen = Math.max(locked, Math.ceil(s.supply) + 1);
   for (let mask = 0; mask < 1 << zones.length; mask++) {
+    let bits = 0;
+    for (let m = mask; m; m &= m - 1) bits++;
+    if (bits > maxOpen) continue;
     let ok = true;
     zones.forEach((z, i) => {
       const on = (mask >> i) & 1;
@@ -684,7 +757,7 @@ function optimizeSprinklers(world) {
       trial[z] = on;
     });
     if (!ok) continue;
-    const J = sprinklerScore(map, view, s.t, trial, s.supply);
+    const J = score(map, view, s.t, trial, s.supply);
     if (J > bestJ + 1e-9) { bestJ = J; bestMask = mask; }
   }
   if (bestMask < 0 || bestJ <= curJ * 1.02) return;
@@ -904,7 +977,7 @@ class Crowd {
       // 反應時間：到時間，或自己的房間已經看得到煙火，就開始移動
       if (p.status === 'waiting') {
         if (s.t < p.go && s.smoke[p.at] < P.SMOKE_CLEAN && s.burn[p.at] <= 0) continue;
-        p.status = 'moving';
+        p.status = 'moving'; p.departAt = s.t;
       }
       if (p.to < 0) {
         let hop = route.next[p.at];
@@ -970,7 +1043,7 @@ const ROUTERS = {
   'safepath-nohyst':    { name: 'SafePath 無遲滯',   make: map => new SafePathRouter(map, { hyst: false }) },
   'safepath-nolast':    { name: 'SafePath 無最後手段', make: map => new SafePathRouter(map, { last: false }) },
 };
-const SPRINKLERS = { heat: '感溫式灑水', optimize: 'SafePath 灑水最佳化', none: '不灑水' };
+const SPRINKLERS = { heat: '感溫式灑水', optimize: 'SafePath 灑水最佳化', escape: 'SafePath 灑水（逃生目標）', none: '不灑水' };
 
 // 全知對照組用的「未來」。手動多點一把火時要重算。
 function makeOracle() {
@@ -982,9 +1055,9 @@ function makeOracle() {
 }
 
 // 跑一個情境：同一張地圖、同一個起火點、同一個灑水方式，多個路由方法各帶一組人。
-function runScenario({ seed, fireSeed, room = -1, spr = 'heat', supply = 2, routers, starts = null }) {
+function runScenario({ seed, fireSeed, room = -1, spr = 'heat', supply = 2, routers, starts = null, zones = null }) {
   const map = typeof seed === 'object' ? seed : buildMap(seed);
-  const world = new World(map, { fireSeed, spr, supply });
+  const world = new World(map, { fireSeed, spr, supply, zones });
   const rooms = map.rooms.filter(r => !r.corr).map(r => r.id);
   const fire = room >= 0 ? room : rooms[Math.floor(hash01(fireSeed, 99, 1) * rooms.length)];
   world.ignite(fire);
@@ -1002,7 +1075,7 @@ function runScenario({ seed, fireSeed, room = -1, spr = 'heat', supply = 2, rout
            results: Object.fromEntries(routers.map((id, i) => [id, crowds[i].metrics()])) };
 }
 
-return { P, TYPES, GROUPS, INF, W, H, DOOR, COMPASS, rng, hash01, buildMap, edgeOf, World, Crowd, forecast, predict,
+return { OCC, occOf, escapeTimes, escapeProb, escapeScore, P, TYPES, GROUPS, INF, W, H, DOOR, COMPASS, rng, hash01, buildMap, edgeOf, World, Crowd, forecast, predict,
          edgeTerms, searchFrom, distanceRoutes, waterEff, doseRate, speedFactor, sprinklerScore,
          StaticRouter, ThresholdRouter, SafePathRouter, ROUTERS, SPRINKLERS, makeOracle, runScenario };
 });

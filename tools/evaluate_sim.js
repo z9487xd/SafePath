@@ -39,12 +39,12 @@ function quantile(xs, q) {
 function evaluate({ runs = RUNS, seed = SEED, supply = SUPPLY, spread = SPREAD, rows = ROWS } = {}) {
   const save = { min: S.P.SPREAD_MIN, span: S.P.SPREAD_SPAN };
   S.P.SPREAD_MIN = save.min / spread; S.P.SPREAD_SPAN = save.span / spread;
-  const rnd = S.rng(seed), acc = rows.map(() => []), world = { heat: [], optimize: [] };
+  const rnd = S.rng(seed), acc = rows.map(() => []), world = { heat: [], optimize: [], escape: [], none: [] };
   try {
     for (let k = 0; k < runs; k++) {
       const mapSeed = 1 + Math.floor(rnd() * 0xFFFF), fireSeed = 1 + Math.floor(rnd() * 0x7FFFFFFF);
       const map = S.buildMap(mapSeed);
-      for (const spr of ['heat', 'optimize']) {
+      for (const spr of [...new Set(rows.map(r => r.spr))]) {
         const ids = [...new Set(rows.filter(r => r.spr === spr).map(r => r.id))];
         if (!ids.length) continue;
         const r = S.runScenario({ seed: map, fireSeed, spr, supply, routers: ids });

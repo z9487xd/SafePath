@@ -136,3 +136,38 @@ test('一個情境內所有路由方法遇到的是同一場火', () => {
   const r = S.runScenario({ seed: 0x2468, fireSeed: 9, spr: 'heat', supply: 2, routers: ['static', 'threshold', 'safepath', 'oracle'] });
   for (const id of ['static', 'threshold', 'safepath', 'oracle']) assert.equal(r.results[id].people, roomsOf(r.map).length);
 });
+
+// 窮舉所有簡單路徑：從 u 出發，每一站都要在它無法通過之前到達
+function bruteEscape(map, passAt, u) {
+  let best = -Infinity;
+  const seen = new Set([u]);
+  const dfs = (v, t, cap) => {
+    for (const e of map.adj[v]) {
+      if (seen.has(e.v)) continue;
+      const arrive = t + e.base / S.P.WALK;
+      if (e.v >= map.n) { best = Math.max(best, cap); continue; }
+      seen.add(e.v); dfs(e.v, arrive, Math.min(cap, passAt[e.v] - arrive)); seen.delete(e.v);
+    }
+  };
+  dfs(u, 0, Infinity);
+  return best;                      // 最晚出發時間 = 各站「無法通過時間 − 從出發算起的到達時間」的最小值，取最好的路
+}
+
+test('可用逃生時間和窮舉所有路徑的答案一致', () => {
+  let checked = 0;
+  for (const seed of SEEDS) {
+    const map = S.buildMap(seed);
+    if (map.n > 22) continue;
+    const w = new S.World(map, { fireSeed: seed });
+    w.ignite(roomsOf(map)[1]);
+    const f = S.forecast(w, S.P.T_MAX, true);
+    const { L0 } = S.escapeTimes(map, f.passAt);
+    for (let u = 0; u < map.n; u++) {
+      const want = bruteEscape(map, f.passAt, u);
+      if (want === Infinity) assert.equal(L0[u], Infinity);
+      else assert.ok(Math.abs(L0[u] - want) < 1e-6, `seed ${seed} room ${u}: ${L0[u]} vs ${want}`);
+      checked++;
+    }
+  }
+  assert.ok(checked > 20);
+});
